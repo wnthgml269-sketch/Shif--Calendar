@@ -55,6 +55,31 @@ func hexBinding(_ source: Binding<String>) -> Binding<Color> {
     )
 }
 
+/// 달력 칸에 들어가는 작은 근무 표시 (연한 색 바탕 + 진한 글씨)
+struct ShiftTag: View {
+    let type: ShiftType
+    var size: CGFloat = 9
+
+    var body: some View {
+        Text(type.name)
+            .font(.system(size: size, weight: .bold, design: .rounded))
+            .lineLimit(1)
+            .minimumScaleFactor(0.6)
+            .foregroundColor(Color.primary.opacity(0.85))
+            .padding(.horizontal, 4)
+            .padding(.vertical, 1.5)
+            .background(Color(hex: type.colorHex).opacity(0.38), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+    }
+}
+
+/// 시간(분)을 DatePicker 에 연결하기 위한 바인딩
+func timeBinding(_ source: Binding<Int?>, fallback: Int) -> Binding<Date> {
+    Binding<Date>(
+        get: { Fmt.date(fromMinutes: source.wrappedValue ?? fallback) },
+        set: { source.wrappedValue = Fmt.minutes(from: $0) }
+    )
+}
+
 /// 근무 이름이 들어간 둥근 알약
 struct ShiftPill: View {
     let type: ShiftType

@@ -94,4 +94,18 @@ enum Fmt {
     static func dayTitle(_ k: Int) -> String {
         "\(DK.month(k))월 \(DK.day(k))일 \(DK.weekdayNames[DK.weekday(k)])요일"
     }
+
+    /// 연차 개수 표시: 7 → "7", 7.5 → "7.5"
+    static func count(_ d: Double) -> String {
+        String(format: "%g", d)
+    }
+
+    /// 분 → "8시간", "7시간 30분", "30분"
+    static func duration(_ minutes: Int) -> String {
+        let h = minutes / 60
+        let m = minutes % 60
+        if h > 0 && m > 0 { return "\(h)시간 \(m)분" }
+        if h > 0 { return "\(h)시간" }
+        return "\(m)분"
+    }
 }

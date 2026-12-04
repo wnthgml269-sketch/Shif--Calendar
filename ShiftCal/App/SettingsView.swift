@@ -7,6 +7,16 @@ struct SettingsView: View {
     @State private var showImporter = false
     @State private var message: String? = nil
 
+    private var shiftReminderBinding: Binding<Bool> {
+        Binding<Bool>(
+            get: { store.data.shiftReminder },
+            set: { on in
+                store.data.shiftReminder = on
+                if on { Notifier.requestPermission() }
+            }
+        )
+    }
+
     var body: some View {
         NavigationStack {
             Form {
@@ -31,6 +41,47 @@ struct SettingsView: View {
                     NavigationLink("근무 종류 (이름·색)") { ShiftTypesEditor() }
                     NavigationLink("일정 분류 (이름·색)") { CategoriesEditor() }
                     NavigationLink("공휴일 직접 추가") { CustomHolidaysView() }
+                }
+
+                Section {
+                    Toggle("전날 저녁 8시에 '내일 근무' 알림", isOn: shiftReminderBinding)
+                } header: {
+                    Text("알림")
+                } footer: {
+                    Text("일정별 알림은 일정을 만들 때 '반복과 알림'에서 정해요. 알림이 안 오면 아이폰 설정 → 알림 → Shift Log 에서 허용해 주세요.")
+                }
+
+                Section {
+                    HStack {
+                        Text("시급")
+                        Spacer()
+                        TextField("0", value: $store.data.hourlyWage, format: .number)
+                            .keyboardType(.numberPad)
+                            .multilineTextAlignment(.trailing)
+                            .frame(width: 120)
+                        Text("원")
+                    }
+                    HStack {
+                        Text("야간 가산율")
+                        Spacer()
+                        TextField("50", value: $store.data.nightPremiumPercent, format: .number)
+                            .keyboardType(.numberPad)
+                            .multilineTextAlignment(.trailing)
+                            .frame(width: 80)
+                        Text("%")
+                    }
+                } header: {
+                    Text("야간수당 예상")
+                } footer: {
+                    Text("시급을 입력하면 통계 화면에 '예상 야간 가산수당'이 나와요. (야간 시간 × 시급 × 가산율) 실제 급여와 다를 수 있는 참고용 숫자예요.")
+                }
+
+                Section {
+                    Text(Persistence.sharingStatus)
+                        .font(.system(size: 13, design: .rounded))
+                        .foregroundColor(.secondary)
+                } header: {
+                    Text("위젯 연결 상태")
                 }
 
                 Section {
@@ -231,16 +282,23 @@ struct ShiftTypesEditor: View {
         List {
             Section {
                 ForEach($store.data.shiftTypes) { $t in
-                    HStack(spacing: 12) {
-                        ColorPicker("", selection: hexBinding($t.colorHex), supportsOpacity: false)
-                            .labelsHidden()
-                        TextField("이름", text: $t.name)
+                    NavigationLink {
+                        ShiftTypeEditView(t: $t)
+                    } label: {
+                        HStack(spacing: 10) {
+                            ShiftTag(type: t, size: 13)
+                            if t.isWork, let r = t.timeRange {
+                                Text(verbatim: Fmt.timeText(r.start) + "–" + Fmt.timeText(r.end))
+                                    .font(.system(size: 12, design: .rounded))
+                                    .foregroundColor(.secondary)
+                            }
+                        }
                     }
                     .deleteDisabled(!canDelete(t))
                 }
                 .onDelete(perform: delete)
             } footer: {
-                Text("DAY·GY·SW·OFF·대휴는 이름과 색만 바꿀 수 있어요. 필요한 근무는 오른쪽 위 + 로 추가하세요. (OFF는 대휴 계산에, 대휴는 사용 개수 계산에 쓰여요)")
+                Text("눌러서 이름·색·근무 시간을 바꿀 수 있어요. DAY·GY·SW·OFF·대휴는 삭제할 수 없어요. 필요한 근무는 오른쪽 위 + 로 추가하세요. 근무 시간은 야간 근무 통계에 쓰여요.")
             }
         }
         .navigationTitle("근무 종류")
@@ -271,6 +329,66 @@ struct ShiftTypesEditor: View {
             .filter { canDelete($0) }
             .map { $0.id }
         store.data.shiftTypes.removeAll { ids.contains($0.id) }
+    }
+}
+
+// MARK: 근무 종류 하나 편집 (이름, 색, 근무 시간)
+
+struct ShiftTypeEditView: View {
+    @Binding var t: ShiftType
+
+    private var hasTimeBinding: Binding<Bool> {
+        Binding<Bool>(
+            get: { t.startMinutes != nil },
+            set: { on in
+                if on {
+                    t.startMinutes = t.startMinutes ?? 9 * 60
+                    t.endMinutes = t.endMinutes ?? 18 * 60
+                } else {
+                    t.startMinutes = nil
+                    t.endMinutes = nil
+                }
+            }
+        )
+    }
+
+    private var summaryText: String {
+        guard t.timeRange != nil else {
+            return "근무 시간을 설정하면 야간(밤 10시~새벽 6시) 근무 시간이 통계에 계산돼요."
+        }
+        var text = "근무 \(Fmt.duration(t.workMinutes)) · 야간 \(Fmt.duration(t.nightMinutes))"
+        if t.startMinutes == nil {
+            text += "\n(시간을 정하지 않아 22:00~06:00 로 계산 중이에요)"
+        }
+        return text
+    }
+
+    var body: some View {
+        Form {
+            Section("이름과 색") {
+                HStack(spacing: 12) {
+                    ColorPicker("", selection: hexBinding($t.colorHex), supportsOpacity: false)
+                        .labelsHidden()
+                    TextField("이름", text: $t.name)
+                }
+            }
+
+            if t.isWork {
+                Section {
+                    Toggle("근무 시간 설정", isOn: hasTimeBinding)
+                    if t.startMinutes != nil {
+                        DatePicker("시작", selection: timeBinding($t.startMinutes, fallback: 9 * 60), displayedComponents: .hourAndMinute)
+                        DatePicker("종료", selection: timeBinding($t.endMinutes, fallback: 18 * 60), displayedComponents: .hourAndMinute)
+                    }
+                } header: {
+                    Text("근무 시간")
+                } footer: {
+                    Text(summaryText)
+                }
+            }
+        }
+        .navigationTitle(t.name)
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 

@@ -6,23 +6,28 @@ import SwiftUI
 struct ShiftEntry: TimelineEntry {
     let date: Date
     let data: AppData
+    var loaded: Bool = true
 }
 
 struct ShiftProvider: TimelineProvider {
     func placeholder(in context: Context) -> ShiftEntry {
-        ShiftEntry(date: Date(), data: AppData.makeDefault())
+        ShiftEntry(date: Date(), data: AppData.makeDefault(), loaded: true)
     }
 
     func getSnapshot(in context: Context, completion: @escaping (ShiftEntry) -> Void) {
-        completion(ShiftEntry(date: Date(), data: Persistence.load() ?? AppData.makeDefault()))
+        let d = Persistence.load()
+        completion(ShiftEntry(date: Date(), data: d ?? AppData.makeDefault(), loaded: d != nil))
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<ShiftEntry>) -> Void) {
-        let data = Persistence.load() ?? AppData.makeDefault()
+        let loadedData = Persistence.load()
+        let data = loadedData ?? AppData.makeDefault()
         let now = Date()
         let cal = Calendar.current
         let nextMidnight = cal.date(byAdding: .day, value: 1, to: cal.startOfDay(for: now)) ?? now.addingTimeInterval(3600)
-        completion(Timeline(entries: [ShiftEntry(date: now, data: data)], policy: .after(nextMidnight)))
+        // 한 번 더 일찍 새로고침해서 연결이 늦게 잡히는 경우에도 곧 표시되게 합니다.
+        let retry = loadedData == nil ? now.addingTimeInterval(15 * 60) : nextMidnight
+        completion(Timeline(entries: [ShiftEntry(date: now, data: data, loaded: loadedData != nil)], policy: .after(min(retry, nextMidnight))))
     }
 }
 
@@ -125,6 +130,14 @@ struct MediumView: View {
                         .foregroundColor(Theme.red)
                 }
                 Spacer()
+                if let s = data.effectiveShift(on: today) {
+                    Text(s.name)
+                        .font(.system(size: 12, weight: .bold, design: .rounded))
+                        .foregroundColor(Theme.textColor(onHex: s.colorHex))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 2)
+                        .background(Color(hex: s.colorHex), in: Capsule())
+                }
                 if data.config.enabled {
                     let s = data.compSummary(year: DK.year(today), month: DK.month(today))
                     Text(verbatim: "대휴 남음 \(s.remaining)")
@@ -173,8 +186,8 @@ struct MediumView: View {
                             Text(ev.title)
                                 .font(.system(size: 12, weight: .medium, design: .rounded))
                                 .lineLimit(1)
-                            if let m = ev.minutes {
-                                Text(Fmt.timeText(m))
+                            if let label = ev.timeLabel(on: today) {
+                                Text(label)
                                     .font(.system(size: 11, design: .rounded))
                                     .foregroundColor(.secondary)
                             }
@@ -281,6 +294,62 @@ struct LargeCell: View {
     }
 }
 
+// MARK: 잠금화면 위젯
+
+struct LockInlineView: View {
+    let entry: ShiftEntry
+    var body: some View {
+        let today = DK.fromDate(entry.date)
+        let name = entry.data.effectiveShift(on: today)?.name ?? "근무 없음"
+        Text(verbatim: "\(DK.month(today))/\(DK.day(today)) \(name)")
+    }
+}
+
+struct LockCircularView: View {
+    let entry: ShiftEntry
+    var body: some View {
+        let today = DK.fromDate(entry.date)
+        let name = entry.data.effectiveShift(on: today)?.name ?? "-"
+        ZStack {
+            AccessoryWidgetBackground()
+            VStack(spacing: 0) {
+                Text(verbatim: "\(DK.day(today))")
+                    .font(.system(size: 11, weight: .medium, design: .rounded))
+                    .foregroundStyle(.secondary)
+                Text(name)
+                    .font(.system(size: 16, weight: .heavy, design: .rounded))
+                    .minimumScaleFactor(0.5)
+                    .lineLimit(1)
+            }
+            .padding(2)
+        }
+    }
+}
+
+struct LockRectangularView: View {
+    let entry: ShiftEntry
+    var body: some View {
+        let data = entry.data
+        let today = DK.fromDate(entry.date)
+        let tomorrow = DK.add(today, days: 1)
+        VStack(alignment: .leading, spacing: 1) {
+            HStack(spacing: 6) {
+                Text(data.effectiveShift(on: today)?.name ?? "근무 없음")
+                    .font(.system(size: 18, weight: .heavy, design: .rounded))
+                Text(verbatim: "\(DK.month(today))/\(DK.day(today)) \(DK.weekdayNames[DK.weekday(today)])")
+                    .font(.system(size: 12, weight: .medium, design: .rounded))
+                    .foregroundStyle(.secondary)
+            }
+            Text(WidgetText.footer(data, today))
+                .font(.system(size: 12, design: .rounded))
+                .lineLimit(1)
+            Text(verbatim: "내일 " + (data.effectiveShift(on: tomorrow)?.name ?? "근무 없음"))
+                .font(.system(size: 12, design: .rounded))
+                .foregroundStyle(.secondary)
+        }
+    }
+}
+
 // MARK: 위젯 본체
 
 struct ShiftWidgetView: View {
@@ -290,11 +359,37 @@ struct ShiftWidgetView: View {
     var body: some View {
         switch family {
         case .systemMedium:
-            MediumView(entry: entry)
+            withHint(MediumView(entry: entry))
         case .systemLarge:
-            LargeView(entry: entry)
+            withHint(LargeView(entry: entry))
+        case .accessoryInline:
+            LockInlineView(entry: entry)
+        case .accessoryCircular:
+            LockCircularView(entry: entry)
+        case .accessoryRectangular:
+            LockRectangularView(entry: entry)
         default:
-            SmallView(entry: entry)
+            withHint(SmallView(entry: entry))
+        }
+    }
+
+    /// 앱 데이터를 아직 못 읽었을 때 알려줍니다.
+    @ViewBuilder
+    private func withHint<V: View>(_ content: V) -> some View {
+        if entry.loaded {
+            content
+        } else {
+            VStack(spacing: 6) {
+                Image(systemName: "arrow.triangle.2.circlepath")
+                    .font(.system(size: 20))
+                Text("앱을 한 번 열어주세요")
+                    .font(.system(size: 13, weight: .semibold, design: .rounded))
+                Text("설정 → 위젯 연결 상태에서 확인할 수 있어요")
+                    .font(.system(size: 10, design: .rounded))
+                    .multilineTextAlignment(.center)
+                    .foregroundColor(.secondary)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 }
@@ -308,8 +403,9 @@ struct ShiftCalWidget: Widget {
             ShiftWidgetView(entry: entry)
                 .containerBackground(Color(.systemBackground), for: .widget)
         }
-        .configurationDisplayName("교대달력")
-        .description("오늘의 근무와 일정을 홈 화면에서 바로 확인하세요.")
-        .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
+        .configurationDisplayName("Shift Log")
+        .description("오늘의 근무와 일정을 홈 화면과 잠금화면에서 확인하세요.")
+        .supportedFamilies([.systemSmall, .systemMedium, .systemLarge,
+                            .accessoryInline, .accessoryCircular, .accessoryRectangular])
     }
 }

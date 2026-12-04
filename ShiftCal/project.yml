@@ -18,7 +18,7 @@ targets:
     info:
       path: Config/App-Info.plist
       properties:
-        CFBundleDisplayName: 교대달력
+        CFBundleDisplayName: Shift Log
         CFBundleDevelopmentRegion: ko
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
@@ -51,7 +51,7 @@ targets:
     info:
       path: Config/Widget-Info.plist
       properties:
-        CFBundleDisplayName: 교대달력
+        CFBundleDisplayName: Shift Log
         CFBundleDevelopmentRegion: ko
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"

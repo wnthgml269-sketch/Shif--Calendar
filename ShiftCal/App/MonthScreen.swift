@@ -6,6 +6,13 @@ struct EditorTarget: Identifiable {
     var id: String { event.id }
 }
 
+/// 달력 칸 안에 보이는 일정 한 줄
+struct CellChip: Identifiable {
+    let id: String
+    let title: String
+    let color: Color
+}
+
 struct MonthScreen: View {
     @EnvironmentObject var store: AppStore
 
@@ -13,6 +20,8 @@ struct MonthScreen: View {
     @State private var month: Int
     @State private var selected: Int
     @State private var showSettings = false
+    @State private var showStats = false
+    @State private var showSearch = false
     @State private var showShiftPicker = false
     @State private var showCompInfo = false
     @State private var editor: EditorTarget? = nil
@@ -26,7 +35,7 @@ struct MonthScreen: View {
 
     var body: some View {
         let data = store.data
-        VStack(spacing: 8) {
+        VStack(spacing: 6) {
             header
             if data.config.enabled {
                 compBanner(data)
@@ -53,12 +62,23 @@ struct MonthScreen: View {
                 onAddEvent: { editor = EditorTarget(event: store.newEvent(on: selected), isNew: true) },
                 onEditEvent: { ev in editor = EditorTarget(event: ev, isNew: false) }
             )
-            .frame(height: 230)
+            .frame(height: 190)
         }
         .padding(.top, 4)
         .background(Color(.systemGroupedBackground).ignoresSafeArea())
         .sheet(isPresented: $showSettings) {
             SettingsView().environmentObject(store)
+        }
+        .sheet(isPresented: $showSearch) {
+            SearchView { day in
+                year = DK.year(day)
+                month = DK.month(day)
+                selected = day
+            }
+            .environmentObject(store)
+        }
+        .sheet(isPresented: $showStats) {
+            StatsView(year: year, month: month).environmentObject(store)
         }
         .sheet(isPresented: $showShiftPicker) {
             ShiftPickerSheet(day: selected).environmentObject(store)
@@ -71,21 +91,22 @@ struct MonthScreen: View {
     // MARK: 머리글
 
     private var header: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 2) {
             Button { moveMonth(-1) } label: {
                 Image(systemName: "chevron.left")
                     .font(.system(size: 16, weight: .semibold))
-                    .frame(width: 36, height: 36)
+                    .frame(width: 28, height: 36)
             }
             Text(verbatim: "\(year)년 \(month)월")
-                .font(.system(size: 22, weight: .bold, design: .rounded))
-                .frame(minWidth: 130)
+                .font(.system(size: 21, weight: .bold, design: .rounded))
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
             Button { moveMonth(1) } label: {
                 Image(systemName: "chevron.right")
                     .font(.system(size: 16, weight: .semibold))
-                    .frame(width: 36, height: 36)
+                    .frame(width: 28, height: 36)
             }
-            Spacer()
+            Spacer(minLength: 4)
             Button { goToday() } label: {
                 Text("오늘")
                     .font(.system(size: 13, weight: .semibold, design: .rounded))
@@ -93,15 +114,27 @@ struct MonthScreen: View {
                     .padding(.vertical, 7)
                     .background(Color(.secondarySystemGroupedBackground), in: Capsule())
             }
+            Button { showSearch = true } label: {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 15, weight: .medium))
+                    .frame(width: 32, height: 32)
+                    .background(Color(.secondarySystemGroupedBackground), in: Circle())
+            }
+            Button { showStats = true } label: {
+                Image(systemName: "chart.bar")
+                    .font(.system(size: 15, weight: .medium))
+                    .frame(width: 32, height: 32)
+                    .background(Color(.secondarySystemGroupedBackground), in: Circle())
+            }
             Button { showSettings = true } label: {
                 Image(systemName: "gearshape")
-                    .font(.system(size: 16, weight: .medium))
-                    .frame(width: 36, height: 36)
+                    .font(.system(size: 15, weight: .medium))
+                    .frame(width: 32, height: 32)
                     .background(Color(.secondarySystemGroupedBackground), in: Circle())
             }
         }
         .foregroundColor(.primary)
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 10)
     }
 
     private var setupHint: some View {
@@ -134,7 +167,7 @@ struct MonthScreen: View {
                 statChip("남음", s.remaining, s.remaining < 0)
             }
             .padding(.horizontal, 14)
-            .padding(.vertical, 8)
+            .padding(.vertical, 7)
             .background(Color(.secondarySystemGroupedBackground), in: Capsule())
         }
         .buttonStyle(.plain)
@@ -170,7 +203,7 @@ struct MonthScreen: View {
                     .frame(maxWidth: .infinity)
             }
         }
-        .padding(.horizontal, 8)
+        .padding(.horizontal, 6)
     }
 
     private func grid(_ data: AppData) -> some View {
@@ -181,22 +214,26 @@ struct MonthScreen: View {
         let rows = (lead + dim + 6) / 7
         let start = DK.add(first, days: -lead)
         let today = DK.today()
+        let maxChips = rows >= 6 ? 2 : 3
         return VStack(spacing: 2) {
             ForEach(0..<rows, id: \.self) { r in
                 HStack(spacing: 2) {
                     ForEach(0..<7, id: \.self) { c in
-                        cell(data, day: DK.add(start, days: r * 7 + c), today: today)
+                        cell(data, day: DK.add(start, days: r * 7 + c), today: today, maxChips: maxChips)
                     }
                 }
             }
         }
-        .padding(.horizontal, 8)
+        .padding(.horizontal, 6)
         .frame(maxHeight: .infinity)
     }
 
-    private func cell(_ data: AppData, day: Int, today: Int) -> some View {
-        let dots = data.dayEvents(day).map { ev in
-            Color(hex: data.category(id: ev.categoryID)?.colorHex ?? "#8E99A8")
+    private func cell(_ data: AppData, day: Int, today: Int, maxChips: Int) -> some View {
+        let evs = data.dayEvents(day)
+        let chips = evs.prefix(maxChips).map { ev in
+            CellChip(id: ev.id,
+                     title: ev.title,
+                     color: Color(hex: data.category(id: ev.categoryID)?.colorHex ?? "#8E99A8"))
         }
         return DayCell(
             day: day,
@@ -205,7 +242,8 @@ struct MonthScreen: View {
             isSelected: day == selected,
             isRed: data.isRedDay(day),
             shift: data.effectiveShift(on: day),
-            dotColors: dots
+            chips: chips,
+            overflow: max(0, evs.count - maxChips)
         )
         .onTapGesture {
             if DK.month(day) != month {
@@ -238,6 +276,7 @@ struct MonthScreen: View {
     }
 }
 
+/// 날짜 숫자(왼쪽) + 근무 표시(오른쪽) 한 줄, 그 아래에 일정 이름이 보이는 달력 칸
 struct DayCell: View {
     let day: Int
     let inMonth: Bool
@@ -245,49 +284,56 @@ struct DayCell: View {
     let isSelected: Bool
     let isRed: Bool
     let shift: ShiftType?
-    let dotColors: [Color]
+    let chips: [CellChip]
+    let overflow: Int
 
     var body: some View {
-        VStack(spacing: 3) {
-            ZStack {
-                if isToday {
-                    Circle().fill(Color.primary).frame(width: 24, height: 24)
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 1) {
+                ZStack {
+                    if isToday {
+                        Circle().fill(Color.primary).frame(width: 19, height: 19)
+                    }
+                    Text(verbatim: "\(DK.day(day))")
+                        .font(.system(size: 12, weight: isToday ? .bold : .medium, design: .rounded))
+                        .foregroundColor(numberColor)
                 }
-                Text(verbatim: "\(DK.day(day))")
-                    .font(.system(size: 14, weight: isToday ? .bold : .medium, design: .rounded))
-                    .foregroundColor(numberColor)
+                .frame(width: 19, height: 19)
+                Spacer(minLength: 0)
+                if let s = shift {
+                    ShiftTag(type: s, size: 9)
+                }
             }
-            .frame(height: 24)
 
-            if let s = shift {
-                Text(s.name)
-                    .font(.system(size: 10, weight: .bold, design: .rounded))
+            ForEach(chips) { chip in
+                Text(chip.title)
+                    .font(.system(size: 9, weight: .semibold, design: .rounded))
                     .lineLimit(1)
-                    .minimumScaleFactor(0.6)
-                    .foregroundColor(Theme.textColor(onHex: s.colorHex))
-                    .padding(.vertical, 3)
-                    .frame(maxWidth: .infinity)
-                    .background(Color(hex: s.colorHex), in: Capsule())
+                    .foregroundColor(.primary)
                     .padding(.horizontal, 3)
+                    .padding(.vertical, 1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(chip.color.opacity(0.3), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
             }
 
-            HStack(spacing: 3) {
-                ForEach(0..<min(dotColors.count, 4), id: \.self) { i in
-                    Circle().fill(dotColors[i]).frame(width: 5, height: 5)
-                }
+            if overflow > 0 {
+                Text(verbatim: "+\(overflow)")
+                    .font(.system(size: 9, weight: .medium, design: .rounded))
+                    .foregroundColor(.secondary)
+                    .padding(.leading, 3)
             }
-            .frame(height: 6)
 
             Spacer(minLength: 0)
         }
-        .padding(.vertical, 4)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(.horizontal, 2)
+        .padding(.vertical, 3)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .fill(isSelected ? Color(.secondarySystemGroupedBackground) : Color.clear)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .stroke(isSelected ? Color.primary.opacity(0.8) : Color.clear, lineWidth: 1.5)
         )
         .opacity(inMonth ? 1 : 0.35)

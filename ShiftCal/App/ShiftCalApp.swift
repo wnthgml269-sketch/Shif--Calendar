@@ -6,11 +6,13 @@ final class AppStore: ObservableObject {
         didSet {
             Persistence.save(data)
             WidgetCenter.shared.reloadAllTimelines()
+            Notifier.reschedule(data)
         }
     }
 
     init() {
         data = Persistence.load() ?? AppData.makeDefault()
+        Notifier.reschedule(data)
     }
 
     // MARK: 일정
@@ -29,7 +31,14 @@ final class AppStore: ObservableObject {
 
     func newEvent(on day: Int) -> CalEvent {
         let cat = data.categories.first?.id ?? ""
-        return CalEvent(id: UUID().uuidString, title: "", day: day, categoryID: cat, minutes: nil, memo: "")
+        return CalEvent(id: UUID().uuidString,
+                        title: "",
+                        startDay: day,
+                        endDay: day,
+                        categoryID: cat,
+                        startMinutes: nil,
+                        endMinutes: nil,
+                        memo: "")
     }
 
     // MARK: 근무
