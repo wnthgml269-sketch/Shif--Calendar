@@ -11,6 +11,7 @@ struct CellChip: Identifiable {
     let id: String
     let title: String
     let color: Color
+    var block: Bool = true   // true: 하루종일/여러 날 → 색 칠하기, false: 시간 일정 → 왼쪽 색 줄
 }
 
 struct MonthScreen: View {
@@ -233,7 +234,8 @@ struct MonthScreen: View {
         let chips = evs.prefix(maxChips).map { ev in
             CellChip(id: ev.id,
                      title: ev.title,
-                     color: Color(hex: data.category(id: ev.categoryID)?.colorHex ?? "#8E99A8"))
+                     color: Color(hex: data.category(id: ev.categoryID)?.colorHex ?? "#8E99A8"),
+                     block: ev.startMinutes == nil || ev.endDay > ev.startDay)
         }
         return DayCell(
             day: day,
@@ -306,14 +308,30 @@ struct DayCell: View {
             }
 
             ForEach(chips) { chip in
-                Text(chip.title)
-                    .font(.system(size: 9, weight: .semibold, design: .rounded))
-                    .lineLimit(1)
-                    .foregroundColor(.primary)
-                    .padding(.horizontal, 3)
+                if chip.block {
+                    Text(chip.title)
+                        .font(.system(size: 9, weight: .semibold, design: .rounded))
+                        .lineLimit(1)
+                        .foregroundColor(.primary)
+                        .padding(.horizontal, 3)
+                        .padding(.vertical, 1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(chip.color.opacity(0.3), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                } else {
+                    HStack(spacing: 2) {
+                        RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                            .fill(chip.color)
+                            .frame(width: 2.5, height: 11)
+                        Text(chip.title)
+                            .font(.system(size: 9, weight: .medium, design: .rounded))
+                            .lineLimit(1)
+                            .foregroundColor(.primary)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 2)
                     .padding(.vertical, 1)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(chip.color.opacity(0.3), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                }
             }
 
             if overflow > 0 {
