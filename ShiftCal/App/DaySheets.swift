@@ -199,6 +199,7 @@ struct EventEditorSheet: View {
     @State private var endTime: Date
     @State private var hasUntil: Bool
     @State private var untilDate: Date
+    @State private var appliedTitle: String = ""
 
     init(event: CalEvent, isNew: Bool) {
         self.isNew = isNew
@@ -224,6 +225,18 @@ struct EventEditorSheet: View {
             Form {
                 Section {
                     TextField("제목", text: $draft.title)
+                }
+
+                if !suggestions.isEmpty {
+                    Section("추천 (자주 입력한 일정)") {
+                        ForEach(suggestions) { sg in
+                            Button {
+                                apply(sg.event)
+                            } label: {
+                                suggestionRow(sg)
+                            }
+                        }
+                    }
                 }
 
                 Section("분류") {
@@ -315,6 +328,86 @@ struct EventEditorSheet: View {
             }
         }
         .presentationDetents([.large])
+    }
+
+    // MARK: 자동완성
+
+    private struct Suggestion: Identifiable {
+        let event: CalEvent
+        let count: Int
+        var id: String { event.title }
+    }
+
+    /// 지금 입력 중인 글자가 들어간, 예전에 입력했던 일정들 (많이 쓴 순)
+    private var suggestions: [Suggestion] {
+        let q = draft.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty, draft.title != appliedTitle else { return [] }
+        var groups = [String: [CalEvent]]()
+        for e in store.data.events where e.id != draft.id {
+            groups[e.title, default: []].append(e)
+        }
+        var out = [Suggestion]()
+        for (title, list) in groups {
+            guard title.lowercased().contains(q) else { continue }
+            guard let latest = list.max(by: { $0.startDay < $1.startDay }) else { continue }
+            out.append(Suggestion(event: latest, count: list.count))
+        }
+        out.sort { a, b in
+            let ap = a.event.title.lowercased().hasPrefix(q)
+            let bp = b.event.title.lowercased().hasPrefix(q)
+            if ap != bp { return ap }
+            if a.count != b.count { return a.count > b.count }
+            return a.event.title < b.event.title
+        }
+        return Array(out.prefix(4))
+    }
+
+    private func suggestionRow(_ sg: Suggestion) -> some View {
+        let e = sg.event
+        let cat = store.data.category(id: e.categoryID)
+        var parts = [String]()
+        if let s = e.startMinutes {
+            if let en = e.endMinutes {
+                parts.append(Fmt.timeText(s) + "–" + Fmt.timeText(en))
+            } else {
+                parts.append(Fmt.timeText(s))
+            }
+        } else {
+            parts.append("종일")
+        }
+        parts.append(cat?.name ?? "분류 없음")
+        if sg.count > 1 { parts.append("\(sg.count)번") }
+        return HStack(spacing: 10) {
+            Circle().fill(Color(hex: cat?.colorHex ?? "#8E99A8")).frame(width: 10, height: 10)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(e.title)
+                    .font(.system(size: 15, weight: .semibold, design: .rounded))
+                    .foregroundColor(.primary)
+                Text(parts.joined(separator: " · "))
+                    .font(.system(size: 12, design: .rounded))
+                    .foregroundColor(.secondary)
+            }
+            Spacer()
+            Image(systemName: "arrow.up.left")
+                .font(.system(size: 12))
+                .foregroundColor(.secondary)
+        }
+    }
+
+    /// 추천을 누르면 제목, 분류, 시간, 알림, 메모를 그대로 채웁니다. (날짜는 그대로)
+    private func apply(_ e: CalEvent) {
+        draft.title = e.title
+        draft.categoryID = e.categoryID
+        draft.remindMinutes = e.remindMinutes
+        if draft.memo.isEmpty { draft.memo = e.memo }
+        if let sm = e.startMinutes {
+            hasTime = true
+            startTime = Fmt.date(fromMinutes: sm)
+            endTime = Fmt.date(fromMinutes: e.endMinutes ?? min(sm + 60, 23 * 60 + 59))
+        } else {
+            hasTime = false
+        }
+        appliedTitle = e.title
     }
 
     private var repeatBinding: Binding<String> {

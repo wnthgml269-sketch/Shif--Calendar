@@ -23,6 +23,9 @@ struct MonthScreen: View {
     @State private var showSettings = false
     @State private var showStats = false
     @State private var showSearch = false
+    @State private var paintMode = false
+    @State private var paintType = ""          // 고른 근무 id, "__clear" = 주기대로 되돌리기
+    @State private var staged: [Int: String] = [:]
     @State private var showShiftPicker = false
     @State private var showCompInfo = false
     @State private var editor: EditorTarget? = nil
@@ -38,10 +41,18 @@ struct MonthScreen: View {
         let data = store.data
         VStack(spacing: 6) {
             header
-            if data.config.enabled {
-                compBanner(data)
+            if paintMode {
+                paintBar(data)
             } else {
-                setupHint
+                HStack(spacing: 6) {
+                    if data.config.enabled {
+                        compBanner(data)
+                    } else {
+                        setupHint
+                    }
+                    paintButton
+                }
+                .padding(.horizontal, 12)
             }
             VStack(spacing: 4) {
                 weekdayHeader(data)
@@ -57,13 +68,15 @@ struct MonthScreen: View {
                     }
                 }
             )
-            DayDetailCard(
-                day: selected,
-                onChangeShift: { showShiftPicker = true },
-                onAddEvent: { editor = EditorTarget(event: store.newEvent(on: selected), isNew: true) },
-                onEditEvent: { ev in editor = EditorTarget(event: ev, isNew: false) }
-            )
-            .frame(height: 190)
+            if !paintMode {
+                DayDetailCard(
+                    day: selected,
+                    onChangeShift: { showShiftPicker = true },
+                    onAddEvent: { editor = EditorTarget(event: store.newEvent(on: selected), isNew: true) },
+                    onEditEvent: { ev in editor = EditorTarget(event: ev, isNew: false) }
+                )
+                .frame(height: 190)
+            }
         }
         .padding(.top, 4)
         .background(Color(.systemGroupedBackground).ignoresSafeArea())
@@ -142,7 +155,7 @@ struct MonthScreen: View {
         Button { showSettings = true } label: {
             HStack {
                 Image(systemName: "arrow.triangle.2.circlepath")
-                Text("설정에서 교대 근무 시작일을 입력해 주세요")
+                Text("설정에서 교대 시작일 입력")
                     .font(.system(size: 13, weight: .medium, design: .rounded))
                 Spacer()
             }
@@ -151,7 +164,6 @@ struct MonthScreen: View {
             .background(Color(.secondarySystemGroupedBackground), in: Capsule())
         }
         .buttonStyle(.plain)
-        .padding(.horizontal, 12)
     }
 
     // MARK: 대휴 요약
@@ -172,7 +184,6 @@ struct MonthScreen: View {
             .background(Color(.secondarySystemGroupedBackground), in: Capsule())
         }
         .buttonStyle(.plain)
-        .padding(.horizontal, 12)
         .alert("대휴 계산", isPresented: $showCompInfo) {
             Button("확인", role: .cancel) {}
         } message: {
@@ -215,45 +226,181 @@ struct MonthScreen: View {
         let rows = (lead + dim + 6) / 7
         let start = DK.add(first, days: -lead)
         let today = DK.today()
-        let maxChips = rows >= 6 ? 2 : 3
+        let maxLanes = rows >= 6 ? 2 : 3
         return VStack(spacing: 2) {
             ForEach(0..<rows, id: \.self) { r in
-                HStack(spacing: 2) {
-                    ForEach(0..<7, id: \.self) { c in
-                        cell(data, day: DK.add(start, days: r * 7 + c), today: today, maxChips: maxChips)
-                    }
-                }
+                weekRow(data, days: (0..<7).map { DK.add(start, days: r * 7 + $0) }, today: today, maxLanes: maxLanes)
             }
         }
         .padding(.horizontal, 6)
         .frame(maxHeight: .infinity)
     }
 
-    private func cell(_ data: AppData, day: Int, today: Int, maxChips: Int) -> some View {
-        let evs = data.dayEvents(day)
-        let chips = evs.prefix(maxChips).map { ev in
-            CellChip(id: ev.id,
-                     title: ev.title,
-                     color: Color(hex: data.category(id: ev.categoryID)?.colorHex ?? "#8E99A8"),
-                     block: ev.startMinutes == nil || ev.endDay > ev.startDay)
+    /// 한 주: 날짜 칸들 위에, 여러 날 일정은 하나의 띠로 이어서 그립니다.
+    private func weekRow(_ data: AppData, days: [Int], today: Int, maxLanes: Int) -> some View {
+        let layout = WeekLayout.build(data, days: days, maxLanes: maxLanes)
+        return GeometryReader { geo in
+            let w = geo.size.width / 7
+            ZStack(alignment: .topLeading) {
+                HStack(spacing: 0) {
+                    ForEach(0..<7, id: \.self) { c in
+                        cell(data, day: days[c], today: today)
+                            .frame(width: w)
+                    }
+                }
+                VStack(spacing: 2) {
+                    ForEach(Array(layout.rows.enumerated()), id: \.offset) { _, row in
+                        WeekLaneRow(row: row, w: w)
+                    }
+                    if layout.hidden.contains(where: { $0 > 0 }) {
+                        HStack(spacing: 0) {
+                            ForEach(0..<7, id: \.self) { i in
+                                Text(layout.hidden[i] > 0 ? "+\(layout.hidden[i])" : "")
+                                    .font(.system(size: 9, weight: .medium, design: .rounded))
+                                    .foregroundColor(.secondary)
+                                    .frame(width: w, height: 10)
+                            }
+                        }
+                    }
+                }
+                .padding(.top, 25)
+                .allowsHitTesting(false)
+            }
         }
-        return DayCell(
+        .frame(maxHeight: .infinity)
+    }
+
+    private func shownShift(_ data: AppData, _ day: Int) -> ShiftType? {
+        if let v = staged[day] {
+            if v == "__clear" {
+                return data.cycleTypeID(on: day).flatMap { data.shiftType(id: $0) }
+            }
+            return data.shiftType(id: v)
+        }
+        return data.effectiveShift(on: day)
+    }
+
+    private func cell(_ data: AppData, day: Int, today: Int) -> some View {
+        DayCell(
             day: day,
             inMonth: DK.month(day) == month,
             isToday: day == today,
-            isSelected: day == selected,
+            isSelected: !paintMode && day == selected,
+            isStaged: staged[day] != nil,
             isRed: data.isRedDay(day),
-            shift: data.effectiveShift(on: day),
-            chips: chips,
-            overflow: max(0, evs.count - maxChips)
+            shift: shownShift(data, day)
         )
         .onTapGesture {
+            if paintMode {
+                guard !paintType.isEmpty else { return }
+                if staged[day] == paintType {
+                    staged.removeValue(forKey: day)
+                } else {
+                    staged[day] = paintType
+                }
+                return
+            }
             if DK.month(day) != month {
                 year = DK.year(day)
                 month = DK.month(day)
             }
             selected = day
         }
+    }
+
+    // MARK: 근무 한꺼번에 입력
+
+    private var paintButton: some View {
+        Button {
+            paintMode = true
+            paintType = ""
+            staged = [:]
+        } label: {
+            Label("근무 입력", systemImage: "square.and.pencil")
+                .font(.system(size: 12, weight: .semibold, design: .rounded))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .background(Color(.secondarySystemGroupedBackground), in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+    }
+
+    private func paintBar(_ data: AppData) -> some View {
+        VStack(spacing: 8) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(data.shiftTypes) { t in
+                        paintChip(selected: paintType == t.id) {
+                            paintType = t.id
+                        } label: {
+                            ShiftTag(type: t, size: 13)
+                        }
+                    }
+                    paintChip(selected: paintType == "__clear") {
+                        paintType = "__clear"
+                    } label: {
+                        Text("주기대로")
+                            .font(.system(size: 13, weight: .semibold, design: .rounded))
+                    }
+                }
+                .padding(.horizontal, 2)
+            }
+            HStack(spacing: 8) {
+                Text(paintType.isEmpty
+                     ? "근무를 고른 뒤 날짜를 눌러 주세요"
+                     : "날짜를 누르면 바뀌어요 · \(staged.count)일 선택")
+                    .font(.system(size: 12, weight: .medium, design: .rounded))
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+                Spacer()
+                Button("취소") {
+                    paintMode = false
+                    staged = [:]
+                    paintType = ""
+                }
+                .font(.system(size: 14, weight: .semibold, design: .rounded))
+                .padding(.horizontal, 14)
+                .padding(.vertical, 7)
+                .background(Color(.secondarySystemGroupedBackground), in: Capsule())
+                Button("저장") {
+                    savePaint()
+                }
+                .font(.system(size: 14, weight: .bold, design: .rounded))
+                .foregroundColor(Color(.systemBackground))
+                .padding(.horizontal, 16)
+                .padding(.vertical, 7)
+                .background(Color.primary, in: Capsule())
+            }
+        }
+        .foregroundColor(.primary)
+        .padding(.horizontal, 12)
+    }
+
+    private func paintChip<L: View>(selected: Bool, action: @escaping () -> Void, @ViewBuilder label: () -> L) -> some View {
+        Button(action: action) {
+            label()
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(Color(.secondarySystemGroupedBackground), in: Capsule())
+                .overlay(Capsule().stroke(selected ? Color.primary : Color.clear, lineWidth: 1.5))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func savePaint() {
+        var o = store.data.overrides
+        for (d, v) in staged {
+            if v == "__clear" {
+                o.removeValue(forKey: String(d))
+            } else {
+                o[String(d)] = v
+            }
+        }
+        store.data.overrides = o
+        paintMode = false
+        staged = [:]
+        paintType = ""
     }
 
     // MARK: 동작
@@ -284,10 +431,9 @@ struct DayCell: View {
     let inMonth: Bool
     let isToday: Bool
     let isSelected: Bool
+    var isStaged: Bool = false
     let isRed: Bool
     let shift: ShiftType?
-    let chips: [CellChip]
-    let overflow: Int
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
@@ -307,44 +453,11 @@ struct DayCell: View {
                 }
             }
 
-            ForEach(chips) { chip in
-                if chip.block {
-                    Text(chip.title)
-                        .font(.system(size: 9, weight: .semibold, design: .rounded))
-                        .lineLimit(1)
-                        .foregroundColor(.primary)
-                        .padding(.horizontal, 3)
-                        .padding(.vertical, 1)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(chip.color.opacity(0.3), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-                } else {
-                    HStack(spacing: 2) {
-                        RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                            .fill(chip.color)
-                            .frame(width: 2.5, height: 11)
-                        Text(chip.title)
-                            .font(.system(size: 9, weight: .medium, design: .rounded))
-                            .lineLimit(1)
-                            .foregroundColor(.primary)
-                        Spacer(minLength: 0)
-                    }
-                    .padding(.horizontal, 2)
-                    .padding(.vertical, 1)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-            }
-
-            if overflow > 0 {
-                Text(verbatim: "+\(overflow)")
-                    .font(.system(size: 9, weight: .medium, design: .rounded))
-                    .foregroundColor(.secondary)
-                    .padding(.leading, 3)
-            }
-
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 2)
         .padding(.vertical, 3)
+        .padding(1)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -352,7 +465,7 @@ struct DayCell: View {
         )
         .overlay(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(isSelected ? Color.primary.opacity(0.8) : Color.clear, lineWidth: 1.5)
+                .stroke(isStaged ? Color.accentColor : (isSelected ? Color.primary.opacity(0.8) : Color.clear), lineWidth: 1.5)
         )
         .opacity(inMonth ? 1 : 0.35)
         .contentShape(Rectangle())
